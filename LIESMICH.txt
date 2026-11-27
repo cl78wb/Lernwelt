@@ -1,0 +1,12 @@
+Lernwelt als Offline-App (PWA)
+
+Inhalt: index.html, manifest.webmanifest, sw.js, 3 Symbole.
+Alle Dateien müssen im selben Ordner auf einem HTTPS-Webspace liegen
+(z. B. GitHub Pages, Netlify Drop, Cloudflare Pages - alle kostenlos).
+
+Auf dem Android-Gerät:
+1. Adresse in Chrome öffnen und einmal mit Internet laden.
+2. Menü (drei Punkte) > "App installieren" bzw. "Zum Startbildschirm hinzufügen".
+3. Ab jetzt startet die App wie eine normale App und funktioniert ohne Internet.
+
+APK/AAB: Die gehostete Adresse auf pwabuilder.com eingeben und "Android" wählen.
