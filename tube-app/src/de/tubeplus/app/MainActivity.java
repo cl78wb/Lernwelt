@@ -2,6 +2,12 @@ package de.tubeplus.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.widget.TextView;
+import android.widget.Toast;
 import android.app.PictureInPictureParams;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -44,6 +50,26 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private String injectJs = "";
     private volatile boolean playing;
+    private TextView downloadBtn;
+    private String currentVideoId;
+
+    /**
+     * WebView, die sich nie als „unsichtbar“ meldet. Sonst pausiert Chromium das Video,
+     * sobald die App in den Hintergrund geht oder der Bildschirm ausgeht.
+     */
+    static final class BackgroundWebView extends WebView {
+        BackgroundWebView(Context c) { super(c); }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(View.VISIBLE);
+        }
+
+        @Override
+        protected void onVisibilityChanged(View changedView, int visibility) {
+            super.onVisibilityChanged(changedView, View.VISIBLE);
+        }
+    }
 
     /** Steuerbefehl aus Benachrichtigung / Sperrbildschirm an den Player weiterreichen. */
     static void control(final String cmd) {
@@ -67,8 +93,9 @@ public class MainActivity extends Activity {
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
-        web = new WebView(this);
+        web = new BackgroundWebView(this);
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addDownloadButton();
         setContentView(root);
 
         setupWebView();
@@ -76,6 +103,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        } else if (Build.VERSION.SDK_INT < 29
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 2);
         }
 
         if (savedInstanceState != null) {
@@ -149,6 +179,13 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 view.evaluateJavascript(injectJs, null);
+                updateDownloadButton(url);
+            }
+
+            @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                // YouTube wechselt Seiten ohne Neuladen -> hier die Video-ID mitverfolgen
+                updateDownloadButton(url);
             }
         });
 
@@ -159,6 +196,7 @@ public class MainActivity extends Activity {
                 customView = view;
                 customViewCallback = callback;
                 web.setVisibility(View.GONE);
+                downloadBtn.setVisibility(View.GONE);
                 root.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                 setFullscreenUi(true);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
@@ -170,6 +208,7 @@ public class MainActivity extends Activity {
                 root.removeView(customView);
                 customView = null;
                 web.setVisibility(View.VISIBLE);
+                updateDownloadButton(web.getUrl());
                 setFullscreenUi(false);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                 if (customViewCallback != null) customViewCallback.onCustomViewHidden();
@@ -237,6 +276,21 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (web != null) web.evaluateJavascript("window.__tubePlusCtl && window.__tubePlusCtl.setBackground(false);", null);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // App geht in den Hintergrund: Wiedergabe absichern
+        web.evaluateJavascript("window.__tubePlusCtl && window.__tubePlusCtl.setBackground(true);", null);
+        web.onResume();
+        web.resumeTimers();
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         // Bewusst KEIN web.onPause()/pauseTimers(): so läuft die Wiedergabe im Hintergrund weiter.
@@ -274,6 +328,97 @@ public class MainActivity extends Activity {
         root.removeAllViews();
         web.destroy();
         super.onDestroy();
+    }
+
+    // ---------- Download ----------
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private void addDownloadButton() {
+        downloadBtn = new TextView(this);
+        downloadBtn.setText("⬇");
+        downloadBtn.setTextSize(24);
+        downloadBtn.setTextColor(Color.WHITE);
+        downloadBtn.setGravity(Gravity.CENTER);
+        downloadBtn.setContentDescription("Herunterladen");
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(0xFFE52D27);
+        downloadBtn.setBackground(bg);
+        downloadBtn.setElevation(dp(6));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | Gravity.END);
+        lp.setMargins(0, 0, dp(16), dp(72));
+        downloadBtn.setVisibility(View.GONE);
+        downloadBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startDownloadFlow(); }
+        });
+        root.addView(downloadBtn, lp);
+    }
+
+    private void updateDownloadButton(String url) {
+        currentVideoId = videoIdOf(url);
+        if (downloadBtn != null) {
+            downloadBtn.setVisibility(currentVideoId != null && customView == null ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    static String videoIdOf(String url) {
+        if (url == null) return null;
+        Matcher m = Pattern.compile("(?:[?&]v=|/shorts/|youtu\\.be/|/live/)([\\w-]{11})").matcher(url);
+        return m.find() ? m.group(1) : null;
+    }
+
+    private void startDownloadFlow() {
+        final String id = currentVideoId;
+        if (id == null) return;
+        final AlertDialog loading = new AlertDialog.Builder(this)
+                .setTitle("Herunterladen")
+                .setMessage("Verfügbare Formate werden geladen …")
+                .setCancelable(true)
+                .show();
+        web.evaluateJavascript("window.__tubePlusCtl ? window.__tubePlusCtl.visitorData() : ''",
+                new android.webkit.ValueCallback<String>() {
+                    @Override public void onReceiveValue(String raw) {
+                        final String visitor = raw == null ? "" : raw.replace("\"", "");
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    final YtExtractor.Result r = YtExtractor.fetch(id, visitor);
+                                    runOnUiThread(new Runnable() { @Override public void run() {
+                                        if (!loading.isShowing()) return;
+                                        loading.dismiss();
+                                        chooseFormat(r);
+                                    }});
+                                } catch (final Exception e) {
+                                    runOnUiThread(new Runnable() { @Override public void run() {
+                                        loading.dismiss();
+                                        new AlertDialog.Builder(MainActivity.this)
+                                                .setTitle("Download nicht möglich")
+                                                .setMessage(String.valueOf(e.getMessage()))
+                                                .setPositiveButton("OK", null)
+                                                .show();
+                                    }});
+                                }
+                            }
+                        }).start();
+                    }
+                });
+    }
+
+    private void chooseFormat(final YtExtractor.Result r) {
+        String[] labels = new String[r.options.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = r.options.get(i).label;
+        new AlertDialog.Builder(this)
+                .setTitle(r.title)
+                .setItems(labels, new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int which) {
+                        DownloadService.start(MainActivity.this, r.title, r.options.get(which));
+                        Toast.makeText(MainActivity.this, "Download gestartet – Fortschritt in der Benachrichtigung",
+                                Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("Abbrechen", null)
+                .show();
     }
 
     // ---------- Hilfsfunktionen ----------

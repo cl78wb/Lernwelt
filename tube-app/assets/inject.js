@@ -85,10 +85,27 @@
     document.addEventListener(ev, report, true);
   });
 
+  // ---------- 5) Auto-Fortsetzen: pausiert die Seite im Hintergrund selbst, wird sofort weitergespielt ----------
+  var background = false, userPause = false, wasPlaying = false;
+  document.addEventListener('playing', function () { wasPlaying = true; userPause = false; }, true);
+  document.addEventListener('pause', function (e) {
+    var v = e.target;
+    if (background && wasPlaying && !userPause && !v.ended) {
+      setTimeout(function () { if (v.paused && !userPause) v.play(); }, 150);
+    } else if (!background) {
+      wasPlaying = false;
+    }
+  }, true);
+  document.addEventListener('ended', function () { wasPlaying = false; }, true);
+
   window.__tubePlusCtl = {
-    play: function () { var v = document.querySelector('video'); if (v) v.play(); },
-    pause: function () { var v = document.querySelector('video'); if (v) v.pause(); },
-    toggle: function () { var v = document.querySelector('video'); if (v) { v.paused ? v.play() : v.pause(); } },
+    setBackground: function (b) { background = b; if (!b) userPause = false; },
+    play: function () { userPause = false; var v = document.querySelector('video'); if (v) v.play(); },
+    pause: function () { userPause = true; wasPlaying = false; var v = document.querySelector('video'); if (v) v.pause(); },
+    toggle: function () { var v = document.querySelector('video'); if (v) { if (v.paused) { userPause = false; v.play(); } else { userPause = true; wasPlaying = false; v.pause(); } } },
+    visitorData: function () {
+      try { return (window.ytcfg && ytcfg.get && ytcfg.get('VISITOR_DATA')) || ''; } catch (e) { return ''; }
+    },
     seek: function (s) { var v = document.querySelector('video'); if (v) v.currentTime = Math.max(0, v.currentTime + s); },
     next: function () {
       var b = document.querySelector('.ytp-next-button, button[aria-label*="Nächstes"], button[aria-label*="Next"], ' +
